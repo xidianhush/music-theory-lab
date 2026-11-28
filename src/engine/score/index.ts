@@ -17,6 +17,7 @@ export {
   pieceMeasureToScoreMeasure,
 } from './convert'
 export type { MeasureOnset } from './convert'
+export { ensureScoreFonts } from './fonts'
 export type { Score, ScoreMeasure, ScoreNote, ScorePitch, Step } from './types'
 
 const STEP_SET: Record<string, Step> = {

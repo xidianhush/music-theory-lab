@@ -6,6 +6,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="交互式乐理学习：五线谱、节拍与节奏、调式与音阶" />
     <title>乐理实验室 Music Theory Lab</title>
+    <!-- 谱面字体预加载：与 JS 并行下载，缩短首次进谱面前等待字体就绪的时间 -->
+    <link
+      rel="preload"
+      href="%BASE_URL%fonts/bravura/bravura.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link
+      rel="preload"
+      href="%BASE_URL%fonts/academico/academico.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
   </head>
   <body>
     <div id="root"></div>

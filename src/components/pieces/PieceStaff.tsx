@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { PieceMeasure } from '../../data/pieces'
-import { keyFromFifths, vexKeyOf } from '../../engine/score'
+import { keyFromFifths, vexKeyOf, ensureScoreFonts } from '../../engine/score'
 
 export type Hand = 'both' | 'right' | 'left'
 
@@ -55,6 +55,9 @@ export default function PieceStaff({ measure, showPrefix, hand, active, onSelect
     if (!el) return
     let cancelled = false
     const render = async () => {
+      // 先等字体就绪再让 VexFlow 度量文本宽度（否则首次冷访问排版错位）
+      await ensureScoreFonts()
+      if (cancelled || !el) return
       const { Dot, Formatter, Renderer, Stave, StaveNote, StaveTie, Voice } = await import('vexflow')
       if (cancelled || !el) return
       el.innerHTML = ''

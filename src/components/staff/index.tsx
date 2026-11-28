@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { audioEngine } from '../../engine/audio'
 import { toVexKey } from '../../engine/notation'
+import { ensureScoreFonts } from '../../engine/score'
 
 export interface StaffNoteInput {
   name: string
@@ -62,6 +63,9 @@ export default function StaffView({
 
     // 动态加载 VexFlow（约 1MB），只在使用谱面时下载，避免拖累首屏
     const render = async () => {
+      // 先等谱面字体就绪再度量文本，否则首次冷访问排版错位
+      await ensureScoreFonts()
+      if (cancelled || !container) return
       const { Formatter, Renderer, Stave, StaveNote, Voice } = await import('vexflow')
       if (cancelled || !container) return
       const width = container.clientWidth || 640
