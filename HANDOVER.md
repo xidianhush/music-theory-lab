@@ -91,6 +91,13 @@ docs/architecture.md             架构文档（注意：其中"1907 音符"为�
 - `scheduleToneDelay(freq, delay)`：调用时刻采样 `ctx.currentTime + delay` —— **曲目播放必须用它**，与 UI setTimeout 高亮共用同一时间原点（否则首次 resume 时 currentTime 冻结，声音整体提前/高亮滞后，`023e672` 已修）。
 - **停止必须调用 `audioEngine.stopAll()`**：WebAudio 的 `osc.start(when)` 一旦排入时间轴，仅 clearTimeout 无法取消——整曲播放会把全部音符立即排定（实测 1700+ 发声源），不 stopAll 就会出现"停止后仍持续发声"（2026-10-31 修复，勿回退）。
 - 高亮定时器统一 `delay*1000 - 30`（音符）与 `accum*1000 - 40`（小节切换），与声音 delay 同源。
+- **每个发音点只注册一个高亮定时器**（`setActiveMidi(midis数组)`），勿改回"每个 MIDI 一个 setTimeout"：整曲 80 小节会注册上千定时器，iPad Safari 直接卡死（`5dc4b15`）。
+
+### 谱面字体（不可回归）
+- VexFlow 5 默认从 `https://cdn.jsdelivr.net/npm/@vexflow-fonts/` 懒加载 Bravura/Academico。**首次冷访问时字体未就绪就 measureText 测量宽度**，落到 fallback 字体 → 谱号/调号占位、noteStartX、justifyWidth 全错 → 谱面错乱；第二次进页字体已缓存就"自己好了"（`90fc108` 修复）。
+- 现约定：字体随站点打包在 `public/fonts/{bravura,academico}/*.woff2`，`Font.HOST_URL = BASE_URL + 'fonts/'`，`index.html` 用 `rel=preload` 预加载。
+- **任何 vexflow 渲染组件都必须在 new Renderer 之前 `await ensureScoreFonts()`**（`src/engine/score/fonts.ts`，全局单例 Promise）。新增谱面组件漏了这句就会重现该 bug。
+- 线上验证判据：`page.on('request')` 里不得出现 `jsdelivr`；`document.fonts` 中 Bravura/Academico 均为 `loaded`。
 
 ## 5. 标准工作流（下一位智能体日常执行）
 
