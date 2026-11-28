@@ -41,6 +41,8 @@ export default function PieceDetail() {
   const loopRef = useRef(loop)
   loopRef.current = loop
   const playingRef = useRef<number | null>(null)
+  /** 播放会话号：stop / 重新播放时自增，让还在跑的滚动调度自行退出 */
+  const playSession = useRef(0)
 
   useEffect(() => {
     if (!id) return
@@ -61,6 +63,7 @@ export default function PieceDetail() {
   useEffect(() => () => clearTimers(), [])
 
   const stop = () => {
+    playSession.current++ // 中止进行中的滚动调度
     clearTimers()
     audioEngine.stopAll() // 取消 WebAudio 时间轴上已排定的音符（否则停止后声音继续）
     playingRef.current = null
@@ -69,46 +72,105 @@ export default function PieceDetail() {
     setActiveMidi([])
   }
 
-  /** 连续播放整曲（或从选中小节起）：各小节按相对延迟无缝衔接 */
+  /** 连续播放的滚动调度参数：每次只排「当前进度 + 1.2 秒」内的音符，边播边补。
+   *  一次性排完整曲会同步创建上千个 OscillatorNode（实测 1710 个），主线程被占住，
+   *  表现为点击后卡住、等一会才出声。 */
+  const PLAY_LOOKAHEAD = 1.2
+  const PLAY_PUMP_MS = 200
+
+  /**
+   * 连续播放整曲（或从选中小节起）。
+   *
+   * 三段式：
+   * 1) 纯计算播放计划（小节 → 发音点 → 时间偏移），不碰音频节点；
+   * 2) 立刻切到播放态（首小节高亮），用户点击即刻有反馈；
+   * 3) 音频上下文就绪后，用滚动窗口逐段排定音符与高亮定时器。
+   */
   const playAll = () => {
     if (!piece) return
     stop()
     const secPerQuarter = 60 / bpm
     const startN = sel ?? 1
-    let accum = 0
-    let totalSec = 0
+
+    // 1) 立即反馈：先切播放态 + 首小节高亮，点击即刻有视觉响应
     setPlayingAll(true)
     playingRef.current = -1
-    for (const m of piece.measures) {
-      if (m.n < startN) continue
-      const sm = pieceMeasureToScoreMeasure(m)
-      const onsets = measureOnsets(sm, piece.divisions)
-      const ms = measureSeconds(sm, bpm)
-      onsets.forEach((o, i) => {
-        // 相对延迟：与下方 setTimeout 高亮同一时间原点（调用时刻），声画同步
-        const delay = accum + o.quarterPos * secPerQuarter
-        const nextPos = onsets[i + 1]?.quarterPos ?? ms / secPerQuarter
-        const dur = Math.max(0.09, (nextPos - o.quarterPos) * secPerQuarter * 0.92)
-        for (const midi of o.midis) {
-          audioEngine.scheduleToneDelay(AudioEngine.midiToFrequency(midi), delay, dur, 0.13)
-        }
-        // 每个发音点只注册一个 setTimeout（合并同拍点多音），避免上千定时器卡死 Safari
-        timers.current.push(
-          window.setTimeout(() => setActiveMidi(o.midis), Math.max(0, delay * 1000 - 30)),
-        )
-      })
-      // 小节开始时刻切换谱面高亮
-      timers.current.push(
-        window.setTimeout(() => setPlayingN(m.n), Math.max(0, accum * 1000 - 40)),
-      )
-      accum += ms
-      totalSec = accum
-    }
-    timers.current.push(
-      window.setTimeout(() => {
+    setPlayingN(startN)
+
+    const sid = ++playSession.current
+    const list = timers.current
+
+    // 2) 等音频就绪（resume 必须在手势调用栈内同步发起）
+    void audioEngine.resume().then(() => {
+      if (playSession.current !== sid) return
+      const startAt = audioEngine.getCurrentTime()
+      if (startAt === null) {
         stop()
-      }, totalSec * 1000 + 150),
-    )
+        return
+      }
+
+      // 3) 播放计划（纯计算，放在异步段里，不占点击的同步时间）
+      type PlayEvent = { offsetSec: number; midis: number[]; dur: number }
+      const events: PlayEvent[] = []
+      const marks: { offsetSec: number; measure: number }[] = []
+      let accum = 0
+      for (const m of piece.measures) {
+        if (m.n < startN) continue
+        const sm = pieceMeasureToScoreMeasure(m)
+        const onsets = measureOnsets(sm, piece.divisions)
+        const ms = measureSeconds(sm, bpm)
+        marks.push({ offsetSec: accum, measure: m.n })
+        onsets.forEach((o, i) => {
+          const nextPos = onsets[i + 1]?.quarterPos ?? ms / secPerQuarter
+          const dur = Math.max(0.09, (nextPos - o.quarterPos) * secPerQuarter * 0.92)
+          events.push({ offsetSec: accum + o.quarterPos * secPerQuarter, midis: o.midis, dur })
+        })
+        accum += ms
+      }
+      const totalSec = accum
+      let eCursor = 0
+      let mCursor = 0
+      let endScheduled = false
+
+      const pump = () => {
+        if (playSession.current !== sid) return
+        const now = audioEngine.getCurrentTime()
+        if (now === null) return
+        const played = now - startAt
+        const horizon = played + PLAY_LOOKAHEAD
+
+        while (eCursor < events.length && events[eCursor].offsetSec <= horizon) {
+          const e = events[eCursor]
+          // 相对延迟 = 该音符的绝对时间点 - 当前时刻（与 UI 高亮同一时间原点）
+          const delay = Math.max(0.005, startAt + e.offsetSec - now)
+          for (const midi of e.midis) {
+            audioEngine.scheduleToneDelay(AudioEngine.midiToFrequency(midi), delay, e.dur, 0.13)
+          }
+          list.push(window.setTimeout(() => setActiveMidi(e.midis), Math.max(0, delay * 1000 - 30)))
+          eCursor++
+        }
+
+        while (mCursor < marks.length && marks[mCursor].offsetSec <= horizon) {
+          const mk = marks[mCursor]
+          const delay = Math.max(0, startAt + mk.offsetSec - now)
+          list.push(window.setTimeout(() => setPlayingN(mk.measure), Math.max(0, delay * 1000 - 40)))
+          mCursor++
+        }
+
+        if (eCursor < events.length) {
+          list.push(window.setTimeout(pump, PLAY_PUMP_MS))
+        } else if (!endScheduled) {
+          endScheduled = true
+          const remain = Math.max(0, startAt + totalSec - now)
+          list.push(
+            window.setTimeout(() => {
+              if (playSession.current === sid) stop()
+            }, remain * 1000 + 150),
+          )
+        }
+      }
+      pump()
+    })
   }
 
   const playMeasure = (n: number) => {
@@ -122,21 +184,27 @@ export default function PieceDetail() {
     playingRef.current = n
     setPlayingN(n)
     const total = measureSeconds(sm, bpm)
-    onsets.forEach((o, i) => {
-      const delay = o.quarterPos * secPerQuarter
-      const nextPos = onsets[i + 1]?.quarterPos ?? total / secPerQuarter
-      const dur = Math.max(0.09, (nextPos - o.quarterPos) * secPerQuarter * 0.92)
-      for (const midi of o.midis) {
-        audioEngine.scheduleToneDelay(AudioEngine.midiToFrequency(midi), delay, dur, 0.13)
+    // 先切高亮再等音频就绪，首次点击不空转
+    void audioEngine.resume().then(() => {
+      if (playingRef.current !== n) return
+      onsets.forEach((o, i) => {
+        const delay = o.quarterPos * secPerQuarter
+        const nextPos = onsets[i + 1]?.quarterPos ?? total / secPerQuarter
+        const dur = Math.max(0.09, (nextPos - o.quarterPos) * secPerQuarter * 0.92)
+        for (const midi of o.midis) {
+          audioEngine.scheduleToneDelay(AudioEngine.midiToFrequency(midi), delay, dur, 0.13)
+        }
+        timers.current.push(
+          window.setTimeout(() => setActiveMidi(o.midis), Math.max(0, delay * 1000 - 30)),
+        )
+      })
+      const totalMs = total * 1000
+      if (loopRef.current) {
+        timers.current.push(window.setTimeout(() => playMeasure(n), totalMs + 150))
+      } else {
+        timers.current.push(window.setTimeout(() => stop(), totalMs + 80))
       }
-      timers.current.push(window.setTimeout(() => setActiveMidi(o.midis), Math.max(0, delay * 1000 - 30)))
     })
-    const totalMs = total * 1000
-    if (loopRef.current) {
-      timers.current.push(window.setTimeout(() => playMeasure(n), totalMs + 150))
-    } else {
-      timers.current.push(window.setTimeout(() => stop(), totalMs + 80))
-    }
   }
 
   const selectMeasure = (n: number) => {

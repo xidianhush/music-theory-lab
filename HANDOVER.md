@@ -92,6 +92,9 @@ docs/architecture.md             架构文档（注意：其中"1907 音符"为�
 - **停止必须调用 `audioEngine.stopAll()`**：WebAudio 的 `osc.start(when)` 一旦排入时间轴，仅 clearTimeout 无法取消——整曲播放会把全部音符立即排定（实测 1700+ 发声源），不 stopAll 就会出现"停止后仍持续发声"（2026-10-31 修复，勿回退）。
 - 高亮定时器统一 `delay*1000 - 30`（音符）与 `accum*1000 - 40`（小节切换），与声音 delay 同源。
 - **每个发音点只注册一个高亮定时器**（`setActiveMidi(midis数组)`），勿改回"每个 MIDI 一个 setTimeout"：整曲 80 小节会注册上千定时器，iPad Safari 直接卡死（`5dc4b15`）。
+- **整曲播放必须走滚动窗口调度**（`PLAY_LOOKAHEAD=1.2s`、`PLAY_PUMP_MS=200`），勿改回"点击时一次性排完整曲"：那会同步创建 1710 个 OscillatorNode + 875 个定时器，桌面 headless 就阻塞 94ms，iPad 上表现为"点了卡住、等一会才好"（2026-11-28 修）。
+- 播放会话用 `playSession` ref 号区分：`stop()` 自增即可让还在跑的 `pump` 自行退出，**停止后不得继续排音符**（已验证 stop 后 oscillator 增量 = 0）。
+- `audioEngine.resume()` 必须在点击的同步调用栈内发起（iOS 只认可手势内 resume）；UI 先切播放态再等就绪，避免首启空转。
 
 ### 谱面字体（不可回归）
 - VexFlow 5 默认从 `https://cdn.jsdelivr.net/npm/@vexflow-fonts/` 懒加载 Bravura/Academico。**首次冷访问时字体未就绪就 measureText 测量宽度**，落到 fallback 字体 → 谱号/调号占位、noteStartX、justifyWidth 全错 → 谱面错乱；第二次进页字体已缓存就"自己好了"（`90fc108` 修复）。

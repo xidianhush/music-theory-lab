@@ -61,6 +61,22 @@ export class AudioEngine {
     return 440 * Math.pow(2, (midi - 69) / 12)
   }
 
+  /**
+   * 显式唤醒音频上下文并等待硬件就绪。
+   * 必须在用户手势的同步调用栈内发起（iOS/Safari 只认可手势内创建的 resume）。
+   * 首次点击时浏览器要初始化音频通道，可能耗时上百毫秒——调用方应据此决定
+   * 「先切 UI 再等就绪」，而不是让主线程同步等待。
+   */
+  resume(): Promise<void> {
+    const ctx = this.ensureContext()
+    if (!ctx) return Promise.resolve()
+    if (ctx.state === 'running') return Promise.resolve()
+    return ctx.resume().then(
+      () => undefined,
+      () => undefined,
+    )
+  }
+
   /** 当前 AudioContext 时间（秒）；不可用时返回 null */
   getCurrentTime(): number | null {
     return this.ensureContext()?.currentTime ?? null
